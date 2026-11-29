@@ -14,12 +14,14 @@ async function freePort() {
   });
 }
 
-async function waitForHealth(url, child, timeoutMs = 15_000) {
+async function waitForHealth(url, child, getSpawnError, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`API exited before becoming healthy (code ${child.exitCode})`);
+    const spawnError = getSpawnError();
+    if (spawnError) throw spawnError;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`API exited before becoming healthy (code ${child.exitCode}, signal ${child.signalCode})`);
     }
     try {
       const response = await fetch(`${url}/health`, { signal: AbortSignal.timeout(1_000) });
@@ -39,12 +41,11 @@ const child = spawn(process.execPath, ['apps/api/src/server.mjs'], {
   stdio: ['ignore', 'inherit', 'inherit'],
   env: { ...process.env, PORT: String(port) },
 });
+let spawnError;
+child.once('error', (error) => { spawnError = error; });
 
 try {
-  child.once('error', (error) => {
-    throw error;
-  });
-  await waitForHealth(base, child);
+  await waitForHealth(base, child, () => spawnError);
 
   const headers = {
     authorization: 'Bearer test',
@@ -87,7 +88,7 @@ try {
 
   console.log('integration smoke: OK');
 } finally {
-  if (child.exitCode === null && !child.killed) {
+  if (child.exitCode === null && child.signalCode === null && !child.killed) {
     child.kill();
     await new Promise((resolve) => child.once('exit', resolve));
   }
