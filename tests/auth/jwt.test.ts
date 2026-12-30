@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { verifyAccessToken } from '../apps/api/src/auth/jwt.ts';
+import { verifyAccessToken } from '../../apps/api/src/auth/jwt.ts';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const publicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -57,4 +57,10 @@ test('rejects expired, not-yet-active, wrong issuer, and wrong audience tokens',
 test('rejects refresh tokens and tokens without a subject', () => {
   assert.throws(() => verifyAccessToken(token({ token_use: 'refresh' }), config, now), /not an access token/);
   assert.throws(() => verifyAccessToken(token({ sub: '' }), config, now), /subject is required/);
+});
+
+test('accepts a configured public KeyObject without re-wrapping it', () => {
+  const keyObjectConfig = { ...config, publicKeys: { 'test-key-1': publicKey } };
+  const claims = verifyAccessToken(token(), keyObjectConfig, now);
+  assert.equal(claims.sub, 'user-123');
 });
