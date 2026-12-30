@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { health } from './health.ts';
+import { loadJwtVerificationConfig, verifyBearerAuthorization } from './auth/config.ts';
 
 type Product = { id: string; organizationId: string; sku?: string; barcode?: string; name: string; unit: string; active: boolean; createdAt: string; updatedAt: string };
 type Sale = { id: string; organizationId: string; productId: string; quantity: number; unitPrice: number; total: number; createdAt: string };
@@ -8,6 +9,7 @@ type Sale = { id: string; organizationId: string; productId: string; quantity: n
 const products = new Map<string, Product>();
 const sales = new Map<string, Sale>();
 const seenIdempotency = new Map<string, unknown>();
+const jwtConfig = loadJwtVerificationConfig();
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.statusCode = status;
@@ -20,17 +22,32 @@ async function body(req: IncomingMessage) {
   if (!chunks.length) return {};
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
 }
-function org(req: IncomingMessage) { return req.headers['x-organization-id']?.toString() || ''; }
-function auth(req: IncomingMessage) { return Boolean(req.headers.authorization?.startsWith('Bearer ')); }
-function fail(res: ServerResponse, status: number, code: string, message: string) { json(res, status, { error: { code, message } }); }
+function fail(res: ServerResponse, status: number, code: string, message: string) {
+  json(res, status, { error: { code, message } });
+}
 
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', 'http://localhost');
     if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, health());
-    if (url.pathname.startsWith('/api/v1/') && !auth(req)) return fail(res, 401, 'UNAUTHENTICATED', 'Authentication required');
-    const organizationId = org(req);
-    if (url.pathname.startsWith('/api/v1/') && !organizationId) return fail(res, 400, 'TENANT_REQUIRED', 'X-Organization-Id is required');
+
+    let organizationId = '';
+    if (url.pathname.startsWith('/api/v1/')) {
+      let claims;
+      try {
+        claims = verifyBearerAuthorization(req.headers.authorization, jwtConfig);
+      } catch {
+        return fail(res, 401, 'UNAUTHENTICATED', 'A valid access token is required');
+      }
+      if (typeof claims.org_id !== 'string' || !claims.org_id.trim()) {
+        return fail(res, 403, 'TENANT_SCOPE_REQUIRED', 'Access token has no authorized organization scope');
+      }
+      organizationId = claims.org_id;
+      const requestedOrganization = req.headers['x-organization-id']?.toString();
+      if (requestedOrganization && requestedOrganization !== organizationId) {
+        return fail(res, 403, 'TENANT_MISMATCH', 'Requested organization does not match token scope');
+      }
+    }
 
     if (req.method === 'GET' && url.pathname === '/api/v1/products') {
       return json(res, 200, [...products.values()].filter(p => p.organizationId === organizationId));
@@ -57,8 +74,10 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/sales') return json(res, 200, [...sales.values()].filter(s => s.organizationId === organizationId));
     return fail(res, 404, 'NOT_FOUND', 'Route not found');
-  } catch (error) { return fail(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Invalid request'); }
+  } catch (error) {
+    return fail(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Invalid request');
+  }
 });
 
 const port = Number(process.env.PORT || 8080);
-server.listen(port, '0.0.0.0', () => console.log(`AZAZ BUSINESS API listening on :${port}`));
+server.listen(port, '127.0.0.1', () => console.log(`AZAZ BUSINESS API listening on :${port}`));

@@ -14,14 +14,13 @@ export interface AccessTokenClaims {
   nbf?: number;
   iat?: number;
   jti?: string;
+  org_id?: string;
   token_use: 'access';
   [claim: string]: unknown;
 }
 
 function decodeJsonSegment(segment: string): Record<string, unknown> {
-  if (!/^[A-Za-z0-9_-]+$/.test(segment)) {
-    throw new Error('Malformed JWT segment');
-  }
+  if (!/^[A-Za-z0-9_-]+$/.test(segment)) throw new Error('Malformed JWT segment');
   let parsed: unknown;
   try {
     parsed = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
@@ -46,11 +45,10 @@ export function verifyAccessToken(
   nowSeconds = Math.floor(Date.now() / 1000),
 ): AccessTokenClaims {
   if (!token || token.length > 16_384) throw new Error('Invalid access token size');
+  if (!config.issuer.trim() || !config.audience.trim()) throw new Error('JWT issuer and audience must be configured');
 
   const parts = token.split('.');
-  if (parts.length !== 3 || parts.some((part) => part.length === 0)) {
-    throw new Error('Malformed JWT');
-  }
+  if (parts.length !== 3 || parts.some((part) => part.length === 0)) throw new Error('Malformed JWT');
 
   const header = decodeJsonSegment(parts[0]!);
   if (header.alg !== 'RS256') throw new Error('Unsupported JWT algorithm');
@@ -62,21 +60,19 @@ export function verifyAccessToken(
 
   let publicKey: KeyObject;
   try {
-    publicKey = createPublicKey(configuredKey);
+    publicKey = configuredKey instanceof Object && 'type' in configuredKey && configuredKey.type === 'public'
+      ? configuredKey as KeyObject
+      : createPublicKey(configuredKey);
   } catch {
     throw new Error('Invalid JWT verification key');
   }
-  if (publicKey.asymmetricKeyType !== 'rsa' || (publicKey.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) {
-    throw new Error('JWT RSA key must be at least 2048 bits');
+  if (publicKey.type !== 'public' || publicKey.asymmetricKeyType !== 'rsa'
+    || (publicKey.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) {
+    throw new Error('JWT RSA key must be a public key of at least 2048 bits');
   }
 
   const signingInput = `${parts[0]}.${parts[1]}`;
-  let signature: Buffer;
-  try {
-    signature = Buffer.from(parts[2]!, 'base64url');
-  } catch {
-    throw new Error('Malformed JWT signature');
-  }
+  const signature = Buffer.from(parts[2]!, 'base64url');
   if (!verifySignature('RSA-SHA256', Buffer.from(signingInput), publicKey, signature)) {
     throw new Error('Invalid JWT signature');
   }
